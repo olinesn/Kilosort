@@ -31,9 +31,10 @@ VARIANTS = {
     'thp': {'THP_MEM_ALLOC_ENABLE': '1'},
     'jemalloc': {'LD_PRELOAD': JEMALLOC},
     'glibc-heap': {'MALLOC_MMAP_MAX_': '0', 'MALLOC_TRIM_THRESHOLD_': '17179869184'},
-    't4': {'OMP_NUM_THREADS': '4'},
-    'thp-t4': {'THP_MEM_ALLOC_ENABLE': '1', 'OMP_NUM_THREADS': '4'},
-    'jemalloc-t4': {'LD_PRELOAD': JEMALLOC, 'OMP_NUM_THREADS': '4'},
+    # OMP_NUM_THREADS=4 left torch at 2 threads (run 46632559166), so set them
+    # the way Kilosort does: run_kilosort(torch_thread_lim=...).
+    't4': {'BENCH_TORCH_THREADS': '4'},
+    'thp-t4': {'THP_MEM_ALLOC_ENABLE': '1', 'BENCH_TORCH_THREADS': '4'},
 }
 
 
@@ -116,8 +117,10 @@ def child(name, out_path):
     spikedetect.template_match = timed
     print(f'\n=== {name}: torch threads {torch.get_num_threads()} ===', flush=True)
     try:
+        lim = os.environ.get('BENCH_TORCH_THREADS')
         run_kilosort(settings={'n_chan_bin': 385}, filename=bin_path,
-                     device=torch.device('cpu'), probe_name='NeuroPix1_default.mat')
+                     device=torch.device('cpu'), probe_name='NeuroPix1_default.mat',
+                     torch_thread_lim=int(lim) if lim else None)
     except StopBench:
         pass
     result = {

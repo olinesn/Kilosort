@@ -98,7 +98,7 @@ jobs:
         run: pip install .
       - name: Benchmark (Linux)
         if: runner.os == 'Linux'
-        run: python .github/ci_bench/bench_spikedetect.py base thp jemalloc glibc-heap t4 thp-t4 jemalloc-t4 base:2
+        run: python .github/ci_bench/bench_spikedetect.py thp thp-t4 thp:2
       - name: Benchmark (Windows)
         if: runner.os == 'Windows'
         run: python .github/ci_bench/bench_spikedetect.py base t4 base:2
