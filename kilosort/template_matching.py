@@ -7,6 +7,7 @@ from tqdm import tqdm
 
 from kilosort import CCG
 from kilosort.utils import log_performance
+from kilosort.compiled import use_compile, get_compiled
 
 logger = logging.getLogger(__name__)
 
@@ -167,6 +168,39 @@ def prepare_matching(ops, U):
     return ctc
 
 
+def _find_peaks(B, nm, nt, Th):
+    """One round of `run_matching`: the best unit at each time and which
+    times are spikes (local maxima of its score above `Th`)."""
+    # Cf = 2 * B - nm.unsqueeze(-1)
+    # Cf is shape (n_units, n_times)
+    Cf = torch.relu(B)**2 /nm.unsqueeze(-1)
+    #a = 1 + lam
+    #b = torch.relu(B) + lam * mu.unsqueeze(-1)
+    #Cf = b**2 / a - lam * mu.unsqueeze(-1)**2
+
+    Cf[:, :nt] = 0
+    Cf[:, -nt:] = 0
+
+    Cfmax, imax = torch.max(Cf, 0)
+    Cmax  = max_pool1d(Cfmax.unsqueeze(0).unsqueeze(0), (2*nt+1), stride=1, padding=(nt))
+
+    cnd1 = Cmax[0,0] > Th**2
+    cnd2 = torch.abs(Cmax[0,0] - Cfmax) < 1e-9
+    return cnd1 * cnd2, imax, Cmax
+
+
+def _subtract(Xres, B, iX, iY, amp, U, W, ctc, tiwave, trange):
+    """Subtract the spikes found in one round of `run_matching` from the
+    residual `Xres` and the template scores `B`, in place."""
+    # Spikes found in one round are local maxima over +-nt samples, so every
+    # second one is more than 2*nt samples from the next: the windows updated
+    # within each half do not overlap.
+    n = 2
+    for j in range(n):
+        Xres[:, iX[j::n] + tiwave]  -= amp[j::n] * torch.einsum('ijk, jl -> kil', U[iY[j::n,0]], W)
+        B[   :, iX[j::n] + trange]  -= amp[j::n] * ctc[:,iY[j::n,0],:]
+
+
 def run_matching(ops, X, U, ctc, device=torch.device('cuda')):
     Th = ops['Th_learned']
     nt = ops['nt']
@@ -191,25 +225,23 @@ def run_matching(ops, X, U, ctc, device=torch.device('cuda')):
     Xres = X.clone()
     lam = 20
 
+    if use_compile(ops, device):
+        find_peaks = get_compiled(
+            'learned template matching (peaks)', _find_peaks, _find_peaks,
+            dynamic=False
+            )
+        # The number of spikes changes every round: dynamic shapes avoid a
+        # recompile for each new count.
+        subtract = get_compiled(
+            'learned template matching (subtraction)', _subtract, _subtract,
+            dynamic=True
+            )
+    else:
+        find_peaks, subtract = _find_peaks, _subtract
+
     for t in range(max_peels):
-        # Cf = 2 * B - nm.unsqueeze(-1) 
-        # Cf is shape (n_units, n_times)
-        Cf = torch.relu(B)**2 /nm.unsqueeze(-1)
-        #a = 1 + lam
-        #b = torch.relu(B) + lam * mu.unsqueeze(-1)
-        #Cf = b**2 / a - lam * mu.unsqueeze(-1)**2
-
-        Cf[:, :nt] = 0
-        Cf[:, -nt:] = 0
-
-        Cfmax, imax = torch.max(Cf, 0)
-        Cmax  = max_pool1d(Cfmax.unsqueeze(0).unsqueeze(0), (2*nt+1), stride=1, padding=(nt))
-
-        #print(Cfmax.shape)
-        #import pdb; pdb.set_trace()
-        cnd1 = Cmax[0,0] > Th**2
-        cnd2 = torch.abs(Cmax[0,0] - Cfmax) < 1e-9
-        xs = torch.nonzero(cnd1 * cnd2)
+        is_peak, imax, Cmax = find_peaks(B, nm, nt, Th)
+        xs = torch.nonzero(is_peak)
 
         
         if len(xs)==0:
@@ -230,12 +262,9 @@ def run_matching(ops, X, U, ctc, device=torch.device('cuda')):
 
         k+= nsp
 
-        #amp = B[iY,iX] 
+        #amp = B[iY,iX]
 
-        n = 2
-        for j in range(n):
-            Xres[:, iX[j::n] + tiwave]  -= amp[j::n] * torch.einsum('ijk, jl -> kil', U[iY[j::n,0]], W)
-            B[   :, iX[j::n] + trange]  -= amp[j::n] * ctc[:,iY[j::n,0],:]
+        subtract(Xres, B, iX, iY, amp, U, W, ctc, tiwave, trange)
 
     st = st[:k]
     amps = amps[:k]
