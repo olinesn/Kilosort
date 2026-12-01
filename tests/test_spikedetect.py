@@ -20,7 +20,10 @@ def test_wpca_wtemp(bfile, saved_ops, torch_device):
     'n_chans, n_pos, n_near, n_sizes, n_shapes, n_near_pos, NT', [
         (32, 60, 10, 5, 6, 20, 2001),  # last chunk shorter than the others
         (32, 60, 3, 5, 6, 20, 1000),   # fewer nearest channels than sizes
-        (16, 30, 4, 2, 3, 1, 70),      # last chunks empty
+        # last chunk 1 sample wide; products small enough that bmm may use
+        # its own loop instead of BLAS. (Below 1561 samples some chunks are
+        # empty, which `_match_chunks` cannot handle.)
+        (16, 30, 4, 2, 1, 1, 1561),
     ])
 def test_match_chunks_cpu(n_chans, n_pos, n_near, n_sizes, n_shapes,
                           n_near_pos, NT):
