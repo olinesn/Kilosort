@@ -14,10 +14,20 @@ on:
       - main
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
+    inputs:
+      bench:
+        description: 'Temporary: only run the spike detection benchmark'
+        type: boolean
+        default: false
 
+# A new push to a pull request stops that pull request's older run, which would only be thrown away.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
+    if: ${{ !inputs.bench }}
     name: ${{ matrix.platform }} py${{ matrix.python }}
     runs-on: ${{ matrix.platform }}
     strategy:
@@ -41,6 +51,22 @@ jobs:
           pip install --upgrade pip
           pip install setuptools tox tox-gh-actions
 
+      # The test data (~480 MB from OSF): downloaded only when tests/conftest.py, which holds the
+      # URLs, changes. The sort writes its output into the same folder, so only the inputs are cached.
+      - name: Cache the test data
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.kilosort/.test_data/ZFM-02370_mini.imec0.ap.short.bin
+            ~/.kilosort/.test_data/saved_results
+          key: kilosort-test-data-${{ runner.os }}-${{ hashFiles('tests/conftest.py') }}
+
+      # PyPI's Linux torch also installs the CUDA libraries, which the CPU-only tests never use.
+      # tox passes PIP_* variables on to the pip it runs.
+      - name: Use the CPU-only torch on Linux
+        if: runner.os == 'Linux'
+        run: echo "PIP_EXTRA_INDEX_URL=https://download.pytorch.org/whl/cpu" >> "$GITHUB_ENV"
+
       - name: Test with tox
         run: tox
         env:
@@ -48,6 +74,34 @@ jobs:
 
       - name: Coverage
         uses: codecov/codecov-action@v4
+
+  # Temporary: times spike detection under several memory and thread settings on one runner.
+  bench:
+    if: ${{ inputs.bench }}
+    name: bench ${{ matrix.platform }}
+    runs-on: ${{ matrix.platform }}
+    strategy:
+      matrix:
+        platform: [ubuntu-24.04, windows-latest]
+      fail-fast: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Install jemalloc and the CPU-only torch
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q libjemalloc2
+          echo "PIP_EXTRA_INDEX_URL=https://download.pytorch.org/whl/cpu" >> "$GITHUB_ENV"
+      - name: Install Kilosort
+        run: pip install .
+      - name: Benchmark (Linux)
+        if: runner.os == 'Linux'
+        run: python .github/ci_bench/bench_spikedetect.py base thp jemalloc glibc-heap t4 thp-t4 jemalloc-t4 base:2
+      - name: Benchmark (Windows)
+        if: runner.os == 'Windows'
+        run: python .github/ci_bench/bench_spikedetect.py base t4 base:2
 
   deploy:
     # this will run when you have tagged a commit, starting with "v*"
