@@ -328,10 +328,12 @@ EXTRA_PARAMETERS = {
             with torch.compile, which makes them faster on a GPU. Spike
             detection, including the pass used for drift correction, takes
             most of a long sort's time. Results match the default code up to
-            float rounding. Compiling takes a few seconds at the start of each
-            step and needs Triton, which PyTorch's CUDA and ROCm builds for
-            Linux install. Only used when sorting on a GPU; if compiling fails,
-            Kilosort logs a warning and runs the default code.
+            float rounding. Needs Triton, which PyTorch's CUDA and ROCm builds
+            for Linux install. The first sort with this on can spend a minute
+            or two compiling; PyTorch keeps the compiled code on disk, so later
+            sorts on the same computer start faster. Only used when sorting on
+            a GPU; if compiling fails, Kilosort logs a warning and runs the
+            default code.
             """
     },
 
