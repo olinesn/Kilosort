@@ -14,6 +14,11 @@ on:
       - main
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
+    inputs:
+      bench:
+        description: 'Temporary: only run the Windows spike detection benchmark'
+        type: boolean
+        default: false
 
 # A new push to a pull request stops that pull request's older run, which would only be thrown away.
 concurrency:
@@ -22,6 +27,7 @@ concurrency:
 
 jobs:
   test:
+    if: ${{ !inputs.bench }}
     name: ${{ matrix.platform }} py${{ matrix.python }}
     runs-on: ${{ matrix.platform }}
     strategy:
@@ -71,6 +77,45 @@ jobs:
 
       - name: Coverage
         uses: codecov/codecov-action@v4
+
+  # Temporary: why spike detection is slower in the tox job than in a plain Python on Windows py3.10.
+  bench:
+    if: ${{ inputs.bench }}
+    name: bench windows-latest py3.10
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Install tox and Kilosort
+        run: |
+          python -m pip install --upgrade pip
+          pip install setuptools tox tox-gh-actions
+          pip install .
+      - name: (a) plain Python, 2 and 4 threads
+        run: python .github/ci_bench/bench_spikedetect.py base t4
+        env: {BENCH_LABEL: "(a) plain Python"}
+      - name: Build the tox env
+        run: tox -e py310-windows --notest
+      - name: (b) tox's Python, run directly
+        run: .tox/py310-windows/Scripts/python.exe .github/ci_bench/bench_spikedetect.py base
+        env: {BENCH_LABEL: "(b) tox's Python, outside tox"}
+      - name: (c) inside tox's environment, 2 and 4 threads
+        run: tox exec -e py310-windows -- python .github/ci_bench/bench_spikedetect.py base t4
+        env: {BENCH_LABEL: "(c) tox exec"}
+      - name: (d) under pytest, no --cov
+        run: tox exec -e py310-windows -- python -m pytest .github/ci_bench/test_bench_pytest.py -s -p no:cacheprovider
+        env: {BENCH_LABEL: "(d) pytest"}
+      - name: (e) under pytest with --cov, as CI runs it
+        run: tox exec -e py310-windows -- python -m pytest .github/ci_bench/test_bench_pytest.py -s -p no:cacheprovider --cov=kilosort --cov-report=xml
+        env: {BENCH_LABEL: "(e) pytest --cov"}
+      - name: (a) plain Python again
+        run: python .github/ci_bench/bench_spikedetect.py base
+        env: {BENCH_LABEL: "(a) plain Python, again"}
 
   deploy:
     # this will run when you have tagged a commit, starting with "v*"
