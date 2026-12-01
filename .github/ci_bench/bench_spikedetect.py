@@ -73,6 +73,7 @@ def system_info():
         except Exception:
             out = ''
         info['cpu'] = out or platform.processor()
+        info['processor_identifier'] = os.environ.get('PROCESSOR_IDENTIFIER', 'n/a')
     else:
         info['cpu'] = platform.processor()
     return info

@@ -78,7 +78,8 @@ jobs:
       - name: Coverage
         uses: codecov/codecov-action@v4
 
-  # Temporary: main's vs this branch's spike detection on the CPU, on one runner each.
+  # Temporary: main's vs this branch's spike detection on the CPU with torch 2.14.1 and 2.8.0,
+  # all on one Windows runner.
   bench:
     if: ${{ inputs.bench }}
     name: bench ${{ matrix.platform }} py${{ matrix.python }}
@@ -86,11 +87,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - {platform: ubuntu-24.04, python: "3.10", variants: "check main new main-thp new-thp new-gather main:2 new:2"}
-          - {platform: windows-latest, python: "3.10", variants: "check main new new-gather main:2 new:2"}
-          - {platform: ubuntu-24.04, python: "3.9", variants: "check"}
-          - {platform: windows-latest, python: "3.9", variants: "check"}
-          - {platform: macos-latest, python: "3.10", variants: "check"}
+          - {platform: windows-latest, python: "3.10"}
       fail-fast: false
     steps:
       - uses: actions/checkout@v4
@@ -104,19 +101,24 @@ jobs:
             ~/.kilosort/.test_data/ZFM-02370_mini.imec0.ap.short.bin
             ~/.kilosort/.test_data/saved_results
           key: kilosort-test-data-${{ runner.os }}-${{ hashFiles('tests/conftest.py') }}
-      - name: Use the CPU-only torch on Linux
-        if: runner.os == 'Linux'
-        run: echo "PIP_EXTRA_INDEX_URL=https://download.pytorch.org/whl/cpu" >> "$GITHUB_ENV"
       - name: Install Kilosort
-        run: pip install .
+        run: pip install . torch==2.14.1
       - name: Copy main's spike detection
         shell: bash
         run: |
           git fetch --depth=1 origin main
           git show FETCH_HEAD:kilosort/spikedetect.py > .github/ci_bench/spikedetect_main.py
           git rev-parse FETCH_HEAD
-      - name: Benchmark
-        run: python .github/ci_bench/bench_spikedetect.py ${{ matrix.variants }}
+      - name: Benchmark, torch 2.14.1
+        run: python .github/ci_bench/bench_spikedetect.py main new
+      - name: Install torch 2.8.0
+        run: pip install torch==2.8.0
+      - name: Benchmark, torch 2.8.0
+        run: python .github/ci_bench/bench_spikedetect.py main new main:2 new:2
+      - name: Install torch 2.14.1 again
+        run: pip install torch==2.14.1
+      - name: Benchmark, torch 2.14.1 again
+        run: python .github/ci_bench/bench_spikedetect.py main:2 new:2
 
   deploy:
     # this will run when you have tagged a commit, starting with "v*"
