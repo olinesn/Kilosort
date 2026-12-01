@@ -50,6 +50,12 @@ def pytest_addoption(parser):
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "slow: mark test as slow to run")
+    # CI sets this to the runner's CPU count: by default torch uses one thread
+    # per physical core, 2 on GitHub's 4-vCPU runners. OMP_NUM_THREADS did not
+    # change that, so the thread count is set here.
+    n_threads = os.environ.get('KILOSORT_TEST_TORCH_THREADS')
+    if n_threads:
+        torch.set_num_threads(int(n_threads))
 
 def pytest_collection_modifyitems(config, items):
     if config.getoption("--runslow"):
