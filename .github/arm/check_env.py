@@ -48,15 +48,18 @@ def total(a):
 assert total(numpy.ones(10**6)) == 10**6
 print('numba parallel OK, threading layer:', numba.threading_layer())
 
-names = ('omp', 'vcomp', 'openblas', 'armpl')
+OPENMP = ('vcomp', 'libomp', 'libgomp', 'libiomp')   # OpenMP runtime file names start so
+BLAS = ('openblas', 'scipy_openblas', 'armpl')
 proc = psutil.Process()
 if not hasattr(proc, 'memory_maps'):  # macOS
     sys.exit(0)
-loaded = sorted({m.path for m in proc.memory_maps()
-                 if any(k in os.path.basename(m.path).lower() for k in names)})
-print('OpenMP / BLAS libraries loaded:')
-for path in loaded:
+paths = {m.path for m in proc.memory_maps()}
+openmp = sorted(p for p in paths if os.path.basename(p).lower().startswith(OPENMP))
+blas = sorted(p for p in paths if os.path.basename(p).lower().startswith(BLAS))
+print('BLAS libraries loaded:')
+for path in blas:
     print('  ', path)
-vcomp = [p for p in loaded if 'vcomp' in os.path.basename(p).lower()
-         or 'omp' in os.path.basename(p).lower()]
-print('OpenMP runtimes loaded:', len(vcomp))
+print('OpenMP runtimes loaded:', len(openmp))
+for path in openmp:
+    print('  ', path)
+assert len(openmp) == 1, 'expected exactly one OpenMP runtime'
