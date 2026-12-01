@@ -14,11 +14,6 @@ on:
       - main
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
-    inputs:
-      bench:
-        description: 'Temporary: only run the spike detection benchmark'
-        type: boolean
-        default: false
 
 # A new push to a pull request stops that pull request's older run, which would only be thrown away.
 concurrency:
@@ -27,7 +22,6 @@ concurrency:
 
 jobs:
   test:
-    if: ${{ !inputs.bench }}
     name: ${{ matrix.platform }} py${{ matrix.python }}
     runs-on: ${{ matrix.platform }}
     strategy:
@@ -77,46 +71,6 @@ jobs:
 
       - name: Coverage
         uses: codecov/codecov-action@v4
-
-  # Temporary: main's vs this branch's spike detection on the CPU, on one runner each.
-  bench:
-    if: ${{ inputs.bench }}
-    name: bench ${{ matrix.platform }} py${{ matrix.python }}
-    runs-on: ${{ matrix.platform }}
-    strategy:
-      matrix:
-        include:
-          - {platform: ubuntu-24.04, python: "3.10", variants: "check main new main-thp new-thp new-gather main:2 new:2"}
-          - {platform: windows-latest, python: "3.10", variants: "check main new new-gather main:2 new:2"}
-          - {platform: ubuntu-24.04, python: "3.9", variants: "check"}
-          - {platform: windows-latest, python: "3.9", variants: "check"}
-          - {platform: macos-latest, python: "3.10", variants: "check"}
-      fail-fast: false
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
-      - name: Restore the test data
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.kilosort/.test_data/ZFM-02370_mini.imec0.ap.short.bin
-            ~/.kilosort/.test_data/saved_results
-          key: kilosort-test-data-${{ runner.os }}-${{ hashFiles('tests/conftest.py') }}
-      - name: Use the CPU-only torch on Linux
-        if: runner.os == 'Linux'
-        run: echo "PIP_EXTRA_INDEX_URL=https://download.pytorch.org/whl/cpu" >> "$GITHUB_ENV"
-      - name: Install Kilosort
-        run: pip install .
-      - name: Copy main's spike detection
-        shell: bash
-        run: |
-          git fetch --depth=1 origin main
-          git show FETCH_HEAD:kilosort/spikedetect.py > .github/ci_bench/spikedetect_main.py
-          git rev-parse FETCH_HEAD
-      - name: Benchmark
-        run: python .github/ci_bench/bench_spikedetect.py ${{ matrix.variants }}
 
   deploy:
     # this will run when you have tagged a commit, starting with "v*"
