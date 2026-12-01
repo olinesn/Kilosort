@@ -44,20 +44,26 @@ def test_failed_compile_runs_default_code(monkeypatch):
     assert f(1) == 2
     assert f.failed
     assert f(2) == 3
+    assert f.calls == 0
 
 
 @pytest.fixture()
-def compile_device(torch_device):
+def compile_device(torch_device, monkeypatch):
     if torch_device.type != 'cuda':
         pytest.skip('torch_compile is only used on a GPU (run with --gpu).')
     pytest.importorskip('triton')
+    # Each test starts with no compiled functions, so `compiled_ran` only
+    # counts what that test ran.
+    monkeypatch.setattr(compiled, '_compiled', {})
     return torch_device
 
 
 def compiled_ran(name):
-    """True if the compiled version of `name` ran without falling back."""
+    """True if the compiled version of `name` ran in this test and never fell
+    back to the default code."""
     wrappers = [w for (n, _), w in compiled._compiled.items() if n == name]
-    return len(wrappers) > 0 and not any(w.failed for w in wrappers)
+    return (any(w.calls > 0 for w in wrappers)
+            and not any(w.failed for w in wrappers))
 
 
 def shared_fraction(a, b):
@@ -137,6 +143,7 @@ def test_pipeline_compiled(data_directory, results_directory, compile_device,
             )
     assert compiled_ran('universal template matching')
     assert compiled_ran('learned template matching (peaks)')
+    assert compiled_ran('learned template matching (subtraction)')
 
     st = st[kept_spikes,0]
     clu = clu[kept_spikes]

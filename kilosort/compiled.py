@@ -40,16 +40,19 @@ class _CompiledOrDefault:
     """Calls `fn` compiled with torch.compile; if that fails, warns once and
     calls `default` from then on.
 
-    Compiling happens at the first call (and again for new input shapes), before
-    any of the compiled code runs, so a failure there leaves the inputs as they
-    were and `default` can start from them.
+    `fullgraph=True` makes torch.compile compile the whole function as one
+    graph at the first call (and again for new input shapes) before any of it
+    runs, or raise. So a failure leaves the inputs as they were and `default`
+    can start from them, even for functions that change their inputs in place.
+    `calls` counts the calls that ran compiled.
     """
     def __init__(self, name, fn, default, compile_kwargs):
         self.name = name
         self.default = default
         self.failed = False
+        self.calls = 0
         try:
-            self.compiled = torch.compile(fn, **compile_kwargs)
+            self.compiled = torch.compile(fn, fullgraph=True, **compile_kwargs)
         except Exception as e:
             self._fail(e)
 
@@ -61,7 +64,9 @@ class _CompiledOrDefault:
     def __call__(self, *args):
         if not self.failed:
             try:
-                return self.compiled(*args)
+                out = self.compiled(*args)
+                self.calls += 1
+                return out
             except Exception as e:
                 self._fail(e)
         return self.default(*args)
