@@ -130,17 +130,16 @@ def template_centers(ops):
     return ops
 
 
-def template_match(X, ops, iC, iC2, weigh, device=torch.device('cuda')):
-    nt = ops['nt']
-    nt0 = ops['settings']['nt0min']
-    nk = ops['settings']['n_templates']
-    NT = X.shape[-1]
-    Nfilt = iC.shape[1]
-    niter = 40
-    nb = (NT-1)//niter+1
+def _match_chunks(B, iC, iC2, weigh, nb, niter, device=torch.device('cuda')):
+    """Universal template scores for `template_match`, `nb` time points at a time.
 
-    W = ops['wTEMP'].unsqueeze(1)
-    B = conv1d(X.unsqueeze(1), W, padding=nt//2)
+    For each template position and time, returns the largest absolute score
+    over template sizes and shapes (`As`), which size and shape gave it, with
+    its sign (`imaxs`), and the largest `As` over the nearest positions
+    (`Amaxs`).
+    """
+    Nfilt = iC.shape[1]
+    NT = B.shape[-1]
     As    = torch.zeros((Nfilt, NT), device=device)
     Amaxs = torch.zeros((Nfilt, NT), device=device)
     imaxs = torch.zeros((Nfilt, NT), dtype = torch.int64, device=device)
@@ -148,11 +147,11 @@ def template_match(X, ops, iC, iC2, weigh, device=torch.device('cuda')):
     tj = torch.arange(nb, device = device)
 
     for t in range(niter):
-        A = torch.einsum('ijk, jklm-> iklm', weigh, B[iC,:, nb*t:nb*(t+1)])        
+        A = torch.einsum('ijk, jklm-> iklm', weigh, B[iC,:, nb*t:nb*(t+1)])
         A = A.transpose(1,2)
         A = A.reshape(-1, Nfilt, A.shape[-1])
-        
-        #Aa, imax = torch.max(A, 0) 
+
+        #Aa, imax = torch.max(A, 0)
         Aa, imax = torch.max(A.abs(), 0)
         imax = (1+imax) * A[imax, ti.unsqueeze(-1), tj[:A.shape[-1]]].sign()
 
@@ -160,6 +159,102 @@ def template_match(X, ops, iC, iC2, weigh, device=torch.device('cuda')):
         imaxs[:, nb*t:nb*(t+1)] = imax
         Amax = torch.max(Aa[iC2], 0)[0]
         Amaxs[:, nb*t:nb*(t+1)] = Amax
+
+    return As, imaxs, Amaxs
+
+
+def _match_chunks_cpu(B, iC, iC2, weigh, nb, niter):
+    """`_match_chunks` for tensors on the CPU. Same arithmetic in the same
+    order, so the same result to the bit, without its large temporary arrays.
+
+    For each of its `niter` chunks, `_match_chunks` makes and frees five arrays
+    of 0.28 to 0.92 GB with default settings and a 384-channel probe: the
+    responses of each position's nearest channels, the scores, a reordered
+    copy of the scores, their absolute values, and the scores of each
+    position's nearest positions. On the CPU, memory this large goes back to
+    the operating system when freed, so every chunk the system zero-fills it
+    again, page by page, which on Linux took about half of spike detection's
+    time. Here the responses and scores are written into arrays made once,
+    the reordered copy is a view, the absolute values go over the responses,
+    and the maximum over the nearest positions is taken one neighbour at a
+    time, in arrays the size of one chunk's scores.
+    """
+    nC, Nfilt = iC.shape
+    nsizes = weigh.shape[0]
+    nk, NT = B.shape[1], B.shape[2]
+    As    = torch.zeros((Nfilt, NT))
+    Amaxs = torch.zeros((Nfilt, NT))
+    imaxs = torch.zeros((Nfilt, NT), dtype = torch.int64)
+
+    iC_flat = iC.reshape(-1)
+    # torch.einsum('ijk, jklm-> iklm') in `_match_chunks` multiplies, for each
+    # position k, (sizes x nearest channels) @ (nearest channels x shapes*time)
+    # with torch.bmm; this calls it the same way.
+    weigh_k = weigh.permute(2, 0, 1)
+    Bg_mem = torch.empty(nC * Nfilt * nk * nb, dtype=B.dtype)
+    A_mem = torch.empty(Nfilt * nsizes * nk * nb, dtype=B.dtype)
+    # |A| is written over the gathered responses, which are no longer needed
+    # by then (if they take enough space: nearest_chans >= template_sizes).
+    if Bg_mem.numel() >= A_mem.numel():
+        absA_mem = Bg_mem
+    else:
+        absA_mem = torch.empty_like(A_mem)
+    Amax_mem = torch.empty(Nfilt * nb, dtype=B.dtype)
+    nbr_mem = torch.empty(Nfilt * nb, dtype=B.dtype)
+
+    for t in range(niter):
+        t0 = nb * t
+        w = min(nb, NT - t0)
+        if w <= 0:
+            break
+
+        # B[iC, :, t0:t0+w], as (nearest channels, positions, shapes*time)
+        Bg = Bg_mem[:nC * Nfilt * nk * w].view(nC, Nfilt, nk * w)
+        torch.index_select(B[:, :, t0:t0+w], 0, iC_flat,
+                           out=Bg.view(nC * Nfilt, nk, w))
+        A = A_mem[:Nfilt * nsizes * nk * w].view(Nfilt, nsizes, nk * w)
+        torch.bmm(weigh_k, Bg.transpose(0, 1), out=A)
+        # A[k, i*nk + l, m] is `_match_chunks`' A[i*nk + l, k, m], without
+        # its transposed copy.
+        A = A.view(Nfilt, nsizes * nk, w)
+
+        absA = absA_mem[:A.numel()].view(A.shape)
+        torch.abs(A, out=absA)
+        Aa, imax = torch.max(absA, 1)
+        imax = (1+imax) * torch.gather(A, 1, imax.unsqueeze(1)).squeeze(1).sign()
+        As[:, t0:t0+w] = Aa
+        imaxs[:, t0:t0+w] = imax
+
+        Amax = Amax_mem[:Nfilt * w].view(Nfilt, w)
+        _max_over_nearest(Aa, iC2, Amax, nbr_mem[:Nfilt * w].view(Nfilt, w))
+        Amaxs[:, t0:t0+w] = Amax
+
+    return As, imaxs, Amaxs
+
+
+def _max_over_nearest(Aa, iC2, out, scratch):
+    """out[k] = max(Aa[iC2[:, k]]), i.e. torch.max(Aa[iC2], 0)[0], one
+    neighbour at a time. `scratch` is a buffer shaped like `out`."""
+    torch.index_select(Aa, 0, iC2[0], out=out)
+    for j in range(1, iC2.shape[0]):
+        torch.index_select(Aa, 0, iC2[j], out=scratch)
+        torch.maximum(out, scratch, out=out)
+
+
+def template_match(X, ops, iC, iC2, weigh, device=torch.device('cuda')):
+    nt = ops['nt']
+    nt0 = ops['settings']['nt0min']
+    nk = ops['settings']['n_templates']
+    NT = X.shape[-1]
+    niter = 40
+    nb = (NT-1)//niter+1
+
+    W = ops['wTEMP'].unsqueeze(1)
+    B = conv1d(X.unsqueeze(1), W, padding=nt//2)
+    if B.device.type == 'cpu':
+        As, imaxs, Amaxs = _match_chunks_cpu(B, iC, iC2, weigh, nb, niter)
+    else:
+        As, imaxs, Amaxs = _match_chunks(B, iC, iC2, weigh, nb, niter, device)
 
     Amaxs[:,:nt] = 0
     Amaxs[:,-nt:] = 0
