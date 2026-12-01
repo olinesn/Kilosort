@@ -15,6 +15,10 @@ on:
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
 
+# A new push to a pull request stops that pull request's older run, which would only be thrown away.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -41,10 +45,29 @@ jobs:
           pip install --upgrade pip
           pip install setuptools tox tox-gh-actions
 
+      # The test data (~480 MB from OSF): downloaded only when tests/conftest.py, which holds the
+      # URLs, changes. The sort writes its output into the same folder, so only the inputs are cached.
+      - name: Cache the test data
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.kilosort/.test_data/ZFM-02370_mini.imec0.ap.short.bin
+            ~/.kilosort/.test_data/saved_results
+          key: kilosort-test-data-${{ runner.os }}-${{ hashFiles('tests/conftest.py') }}
+
+      # PyPI's Linux torch also installs the CUDA libraries, which the CPU-only tests never use.
+      # tox passes PIP_* variables on to the pip it runs.
+      - name: Use the CPU-only torch on Linux
+        if: runner.os == 'Linux'
+        run: echo "PIP_EXTRA_INDEX_URL=https://download.pytorch.org/whl/cpu" >> "$GITHUB_ENV"
+
       - name: Test with tox
         run: tox
         env:
           PLATFORM: ${{ matrix.platform }}
+          # Linux and Windows runners have 4 vCPUs and torch uses 2 by default; with 4, the sort's
+          # spike detection ran about 15 % faster. macOS runners have 3 and run no sort.
+          KILOSORT_TEST_TORCH_THREADS: ${{ runner.os != 'macOS' && '4' || '' }}
 
       - name: Coverage
         uses: codecov/codecov-action@v4
