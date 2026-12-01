@@ -78,7 +78,7 @@ jobs:
       - name: Coverage
         uses: codecov/codecov-action@v4
 
-  # Temporary: why spike detection is slower in the tox job than in a plain Python on Windows py3.10.
+  # Temporary: is spike detection slower with torch 2.14.1 than 2.8.0 on Windows (same runner)?
   bench:
     if: ${{ inputs.bench }}
     name: bench windows-latest py3.10
@@ -96,26 +96,19 @@ jobs:
           python -m pip install --upgrade pip
           pip install setuptools tox tox-gh-actions
           pip install .
-      - name: (a) plain Python, 2 and 4 threads
-        run: python .github/ci_bench/bench_spikedetect.py base t4
-        env: {BENCH_LABEL: "(a) plain Python"}
-      - name: Build the tox env
-        run: tox -e py310-windows --notest
-      - name: (b) tox's Python, run directly
-        run: .tox/py310-windows/Scripts/python.exe .github/ci_bench/bench_spikedetect.py base
-        env: {BENCH_LABEL: "(b) tox's Python, outside tox"}
-      - name: (c) inside tox's environment, 2 and 4 threads
-        run: tox exec -e py310-windows -- python .github/ci_bench/bench_spikedetect.py base t4
-        env: {BENCH_LABEL: "(c) tox exec"}
-      - name: (d) under pytest, no --cov
-        run: tox exec -e py310-windows -- python -m pytest .github/ci_bench/test_bench_pytest.py -s -p no:cacheprovider
-        env: {BENCH_LABEL: "(d) pytest"}
-      - name: (e) under pytest with --cov, as CI runs it
-        run: tox exec -e py310-windows -- python -m pytest .github/ci_bench/test_bench_pytest.py -s -p no:cacheprovider --cov=kilosort --cov-report=xml
-        env: {BENCH_LABEL: "(e) pytest --cov"}
-      - name: (a) plain Python again
+      - name: torch 2.14.1 (what pip installs for py3.10)
         run: python .github/ci_bench/bench_spikedetect.py base
-        env: {BENCH_LABEL: "(a) plain Python, again"}
+        env: {BENCH_LABEL: "torch 2.14.1"}
+      - name: Install torch 2.8.0 (what pip installs for py3.9)
+        run: pip install torch==2.8.0
+      - name: torch 2.8.0
+        run: python .github/ci_bench/bench_spikedetect.py base
+        env: {BENCH_LABEL: "torch 2.8.0"}
+      - name: Back to torch 2.14.1
+        run: pip install torch==2.14.1
+      - name: torch 2.14.1 again
+        run: python .github/ci_bench/bench_spikedetect.py base
+        env: {BENCH_LABEL: "torch 2.14.1, again"}
 
   deploy:
     # this will run when you have tagged a commit, starting with "v*"
