@@ -61,3 +61,8 @@ The number of x-positions to use when determining centers for template groupings
 After sorting has finished, spikes that occur within this many ms of each other, from the same unit, are assumed to be artifacts and removed. If you see otherwise good neurons with large peaks around 0ms when viewing correlograms in Phy, increasing this value can help remove those artifacts.
 
 **Warning!!!** Do not increase this value beyond 0.5ms as it will interfere with the ACG and CCG refractory period estimations (which normally ignores the central 1ms of the correlogram).
+
+
+``torch_compile``
+-----------------
+Off by default. When on, and when sorting on a GPU, the spike detection loops (universal and learned templates) are compiled with ``torch.compile``. Spike detection, including the pass used for drift correction, takes most of the time of a long sort, so this can shorten sorting considerably: on a 45-minute recording from a 4-shank Neuropixels 2.0 probe, sorting took about half as long on an AMD Radeon 8060S GPU and about 27% less time on an NVIDIA A100. Results match the default code up to float rounding: on Kilosort's test recording the same spikes were detected, and full sorts agreed with default sorts as closely as two default sorts agree with each other. Compiling needs Triton, which PyTorch's CUDA and ROCm builds for Linux install. The first sort with ``torch_compile`` on can spend a minute or two compiling; PyTorch keeps the compiled code on disk, so later sorts on the same computer start faster. Loading it still takes a few seconds per sort, so the setting helps most on recordings of several minutes or more. If compiling fails, Kilosort logs a warning and runs the default code.

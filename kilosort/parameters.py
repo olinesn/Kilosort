@@ -319,6 +319,24 @@ EXTRA_PARAMETERS = {
         """
     },
 
+    'torch_compile': {
+        'gui_name': 'torch compile', 'type': bool, 'min': None, 'max': None,
+        'exclude': [], 'default': False, 'step': 'spike detection',
+        'description':
+            """
+            Compile the spike detection loops (universal and learned templates)
+            with torch.compile, which makes them faster on a GPU. Spike
+            detection, including the pass used for drift correction, takes
+            most of a long sort's time. Results match the default code up to
+            float rounding. Needs Triton, which PyTorch's CUDA and ROCm builds
+            for Linux install. The first sort with this on can spend a minute
+            or two compiling; PyTorch keeps the compiled code on disk, so later
+            sorts on the same computer start faster. Only used when sorting on
+            a GPU; if compiling fails, Kilosort logs a warning and runs the
+            default code.
+            """
+    },
+
     'templates_from_data': {
         'gui_name': 'templates from data', 'type': bool, 'min': None, 'max': None,
         'exclude': [], 'default': True, 'step': 'spike detection',

@@ -12,6 +12,7 @@ from sklearn.decomposition import TruncatedSVD
 from tqdm import tqdm
 
 from kilosort.utils import template_path, log_performance
+from kilosort.compiled import use_compile, get_compiled
 
 
 def my_max2d(X, dt):
@@ -130,6 +131,45 @@ def template_centers(ops):
     return ops
 
 
+def _match_chunk(Bt, iC, iC2, weigh, ti, tj):
+    """Universal template scores for one chunk of time in `template_match`.
+
+    `Bt` holds each channel's single-channel template responses for the chunk
+    (channels x templates x time). Returns, for each template position and
+    time, the largest absolute score over template sizes and shapes (`Aa`),
+    which one gave it with its sign (`imax`), and the largest `Aa` over the
+    nearest positions (`Amax`).
+    """
+    Nfilt = iC.shape[1]
+    A = torch.einsum('ijk, jklm-> iklm', weigh, Bt[iC])
+    A = A.transpose(1,2)
+    A = A.reshape(-1, Nfilt, A.shape[-1])
+
+    #Aa, imax = torch.max(A, 0)
+    Aa, imax = torch.max(A.abs(), 0)
+    imax = (1+imax) * A[imax, ti.unsqueeze(-1), tj[:A.shape[-1]]].sign()
+    Amax = torch.max(Aa[iC2], 0)[0]
+    return Aa, imax, Amax
+
+
+def _match_chunk_fused(Bt, iC, iC2, weigh, ti, tj):
+    """`_match_chunk` with the einsum written as a multiply-and-add over the
+    nearest channels. Only used compiled (`torch_compile` setting): written this
+    way, torch.compile computes the chunk in one GPU kernel instead of storing
+    the full (sizes x positions x templates x time) array in GPU memory.
+    The products are added in a different order, so scores can differ from
+    `_match_chunk` by float rounding.
+    """
+    Nfilt = iC.shape[1]
+    A = (weigh[:, :, :, None, None] * Bt[iC].unsqueeze(0)).sum(1)
+    A = A.transpose(1,2)
+    A = A.reshape(-1, Nfilt, A.shape[-1])
+    Aa, imax = torch.max(A.abs(), 0)
+    imax = (1+imax) * A[imax, ti.unsqueeze(-1), tj[:A.shape[-1]]].sign()
+    Amax = torch.max(Aa[iC2], 0)[0]
+    return Aa, imax, Amax
+
+
 def template_match(X, ops, iC, iC2, weigh, device=torch.device('cuda')):
     nt = ops['nt']
     nt0 = ops['settings']['nt0min']
@@ -147,18 +187,22 @@ def template_match(X, ops, iC, iC2, weigh, device=torch.device('cuda')):
     ti = torch.arange(Nfilt, device = device)
     tj = torch.arange(nb, device = device)
 
-    for t in range(niter):
-        A = torch.einsum('ijk, jklm-> iklm', weigh, B[iC,:, nb*t:nb*(t+1)])        
-        A = A.transpose(1,2)
-        A = A.reshape(-1, Nfilt, A.shape[-1])
-        
-        #Aa, imax = torch.max(A, 0) 
-        Aa, imax = torch.max(A.abs(), 0)
-        imax = (1+imax) * A[imax, ti.unsqueeze(-1), tj[:A.shape[-1]]].sign()
+    if use_compile(ops, device):
+        # Inductor writes out sums of fewer than `unroll_reductions_threshold`
+        # terms inline, which lets the whole chunk fuse into one kernel. The
+        # sum is over the nearest channels (iC.shape[0], 10 by default).
+        chunk = get_compiled(
+            'universal template matching', _match_chunk_fused, _match_chunk,
+            dynamic=False,
+            options={'unroll_reductions_threshold': max(16, iC.shape[0] + 1)}
+            )
+    else:
+        chunk = _match_chunk
 
+    for t in range(niter):
+        Aa, imax, Amax = chunk(B[:, :, nb*t:nb*(t+1)], iC, iC2, weigh, ti, tj)
         As[:, nb*t:nb*(t+1)] = Aa
         imaxs[:, nb*t:nb*(t+1)] = imax
-        Amax = torch.max(Aa[iC2], 0)[0]
         Amaxs[:, nb*t:nb*(t+1)] = Amax
 
     Amaxs[:,:nt] = 0
