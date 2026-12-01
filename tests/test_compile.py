@@ -52,9 +52,10 @@ def compile_device(torch_device, monkeypatch):
     if torch_device.type != 'cuda':
         pytest.skip('torch_compile is only used on a GPU (run with --gpu).')
     pytest.importorskip('triton')
-    # Each test starts with no compiled functions, so `compiled_ran` only
-    # counts what that test ran.
+    # Each test starts with no compiled functions, so `compiled_ran` and the
+    # compile counts only see what that test ran.
     monkeypatch.setattr(compiled, '_compiled', {})
+    torch._dynamo.reset()
     return torch_device
 
 
@@ -99,14 +100,18 @@ def test_template_match(bfile, saved_ops, compile_device):
     assert compiled_ran('universal template matching')
 
 
-def test_run_matching(bfile, saved_ops, results_directory, compile_device):
-    ops = {**saved_ops, 'max_peels': DEFAULT_SETTINGS['max_peels']}
+def learned_templates(ops, results_directory, device):
     templates = np.load(results_directory / 'templates.npy')
     # Saved templates are (units, time, channels); run_matching takes them in
     # PC space, (units, PCs, channels).
-    U = torch.einsum('utc, pt -> upc', torch.from_numpy(templates).to(compile_device),
+    U = torch.einsum('utc, pt -> upc', torch.from_numpy(templates).to(device),
                      ops['wPCA'])
-    ctc = prepare_matching(ops, U)
+    return U, prepare_matching(ops, U)
+
+
+def test_run_matching(bfile, saved_ops, results_directory, compile_device):
+    ops = {**saved_ops, 'max_peels': DEFAULT_SETTINGS['max_peels']}
+    U, ctc = learned_templates(ops, results_directory, compile_device)
     for ibatch in range(3):
         X = bfile.padded_batch_to_torch(ibatch)
         found = []
@@ -122,6 +127,36 @@ def test_run_matching(bfile, saved_ops, results_directory, compile_device):
         if len(s0) == len(s1) and (s0 == s1).all():
             np.testing.assert_allclose(a1, a0, rtol=1e-4, atol=1e-4)
             torch.testing.assert_close(X1, X0, rtol=1e-4, atol=1e-3)
+    assert compiled_ran('learned template matching (peaks)')
+    assert compiled_ran('learned template matching (subtraction)')
+
+
+def test_run_matching_any_unit_count(bfile, saved_ops, results_directory,
+                                     compile_device):
+    # Recordings differ in their number of units. Learned detection must
+    # compile once for all of them: each compile takes seconds, and PyTorch
+    # stops compiling a function after 8 versions.
+    from torch._dynamo.utils import counters
+    ops = {**saved_ops, 'max_peels': DEFAULT_SETTINGS['max_peels']}
+    U_all, ctc_all = learned_templates(ops, results_directory, compile_device)
+    X = bfile.padded_batch_to_torch(0)
+    n = U_all.shape[0]
+    new_graphs = []
+    for k in np.linspace(n, n // 2, 10).astype(int):
+        # New tensors, as Kilosort makes for each recording.
+        U, ctc = U_all[:k].clone(), ctc_all[:k, :k].clone()
+        before = counters['stats']['unique_graphs']
+        st1 = run_matching(with_compile(ops, True), X, U, ctc,
+                           device=compile_device)[0].cpu().numpy()
+        new_graphs.append(counters['stats']['unique_graphs'] - before)
+        st0 = run_matching(with_compile(ops, False), X, U, ctc,
+                           device=compile_device)[0].cpu().numpy()
+        assert shared_fraction(st0, st1) >= 0.999
+        assert shared_fraction(st1, st0) >= 0.999
+    # The first unit count compiles peak finding and subtraction; the others
+    # reuse them.
+    assert new_graphs[0] >= 2, new_graphs
+    assert sum(new_graphs[1:]) == 0, new_graphs
     assert compiled_ran('learned template matching (peaks)')
     assert compiled_ran('learned template matching (subtraction)')
 

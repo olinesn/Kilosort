@@ -226,12 +226,13 @@ def run_matching(ops, X, U, ctc, device=torch.device('cuda')):
     lam = 20
 
     if use_compile(ops, device):
+        # Dynamic shapes: one compiled version serves every number of units
+        # and of spikes per round. Without them PyTorch compiles again for
+        # each new size, and after 8 versions of a function it stops.
         find_peaks = get_compiled(
             'learned template matching (peaks)', _find_peaks, _find_peaks,
-            dynamic=False
+            dynamic=True
             )
-        # The number of spikes changes every round: dynamic shapes avoid a
-        # recompile for each new count.
         subtract = get_compiled(
             'learned template matching (subtraction)', _subtract, _subtract,
             dynamic=True
@@ -264,7 +265,13 @@ def run_matching(ops, X, U, ctc, device=torch.device('cuda')):
 
         #amp = B[iY,iX]
 
-        subtract(Xres, B, iX, iY, amp, U, W, ctc, tiwave, trange)
+        if nsp < 4:
+            # PyTorch compiles separate versions for 1, 2 and 3 spikes (it
+            # treats sizes 0 and 1 as special); rounds with that few spikes
+            # are cheap, so they run the default code.
+            _subtract(Xres, B, iX, iY, amp, U, W, ctc, tiwave, trange)
+        else:
+            subtract(Xres, B, iX, iY, amp, U, W, ctc, tiwave, trange)
 
     st = st[:k]
     amps = amps[:k]
