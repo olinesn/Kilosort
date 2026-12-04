@@ -61,7 +61,19 @@ def system_info():
     if sys.platform.startswith('linux'):
         models = [l.split(':', 1)[1].strip() for l in
                   read_text('/proc/cpuinfo').splitlines() if l.startswith('model name')]
-        info['cpu'] = models[0] if models else 'n/a'
+        if not models:  # Arm: /proc/cpuinfo has no model name
+            try:
+                out = subprocess.run(['lscpu'], capture_output=True, text=True,
+                                     timeout=60).stdout
+                models = [l.split(':', 1)[1].strip() for l in out.splitlines()
+                          if l.startswith(('Model name', 'Vendor ID'))]
+            except Exception:
+                pass
+        info['cpu'] = ' / '.join(models[:2]) if models else 'n/a'
+        info['machine'] = platform.machine()
+        cfg = torch.__config__.show()
+        info['blas'] = ', '.join(l.strip() for l in cfg.splitlines()
+                                 if 'BLAS_INFO' in l or 'LAPACK_INFO' in l) or 'n/a'
         info['thp_enabled'] = read_text('/sys/kernel/mm/transparent_hugepage/enabled')
         info['glibc'] = platform.libc_ver()[1]
     elif sys.platform == 'win32':

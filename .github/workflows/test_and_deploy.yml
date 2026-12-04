@@ -78,7 +78,7 @@ jobs:
       - name: Coverage
         uses: codecov/codecov-action@v4
 
-  # Temporary: main's vs this branch's spike detection on the CPU, on one runner each.
+  # Temporary: main's vs this branch's spike detection on the CPU, on GitHub's Linux ARM runner.
   bench:
     if: ${{ inputs.bench }}
     name: bench ${{ matrix.platform }} py${{ matrix.python }}
@@ -86,11 +86,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - {platform: ubuntu-24.04, python: "3.10", variants: "check main new main-thp new-thp new-gather main:2 new:2"}
-          - {platform: windows-latest, python: "3.10", variants: "check main new new-gather main:2 new:2"}
-          - {platform: ubuntu-24.04, python: "3.9", variants: "check"}
-          - {platform: windows-latest, python: "3.9", variants: "check"}
-          - {platform: macos-latest, python: "3.10", variants: "check"}
+          - {platform: ubuntu-24.04-arm, python: "3.10", variants: "check main new main:2 new:2"}
+          - {platform: ubuntu-24.04-arm, python: "3.9", variants: "check"}
       fail-fast: false
     steps:
       - uses: actions/checkout@v4
@@ -115,6 +112,10 @@ jobs:
           git fetch --depth=1 origin main
           git show FETCH_HEAD:kilosort/spikedetect.py > .github/ci_bench/spikedetect_main.py
           git rev-parse FETCH_HEAD
+      - name: Unit test of the CPU loop
+        run: |
+          pip install pytest
+          pytest -v tests/test_spikedetect.py -k match_chunks_cpu
       - name: Benchmark
         run: python .github/ci_bench/bench_spikedetect.py ${{ matrix.variants }}
 
